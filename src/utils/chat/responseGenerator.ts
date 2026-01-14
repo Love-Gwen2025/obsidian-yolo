@@ -133,16 +133,16 @@ export class ResponseGenerator {
               messages.map((message) =>
                 message.id === toolMessage.id && message.role === 'tool'
                   ? {
-                      ...message,
-                      toolCalls: message.toolCalls?.map((tc) =>
-                        tc.request.id === toolCall.request.id
-                          ? {
-                              ...tc,
-                              response,
-                            }
-                          : tc,
-                      ),
-                    }
+                    ...message,
+                    toolCalls: message.toolCalls?.map((tc) =>
+                      tc.request.id === toolCall.request.id
+                        ? {
+                          ...tc,
+                          response,
+                        }
+                        : tc,
+                    ),
+                  }
                   : message,
               ),
             )
@@ -187,16 +187,16 @@ export class ResponseGenerator {
     const tools: RequestTool[] | undefined =
       availableTools.length > 0
         ? availableTools.map((tool) => ({
-            type: 'function',
-            function: {
-              name: tool.name,
-              description: tool.description,
-              parameters: {
-                ...tool.inputSchema,
-                properties: tool.inputSchema.properties ?? {},
-              },
+          type: 'function',
+          function: {
+            name: tool.name,
+            description: tool.description,
+            parameters: {
+              ...tool.inputSchema,
+              properties: tool.inputSchema.properties ?? {},
             },
-          }))
+          },
+        }))
         : undefined
 
     const shouldStream = this.requestParams?.stream ?? true
@@ -239,9 +239,9 @@ export class ResponseGenerator {
           messages.map((message) =>
             message.id === responseMessageId && message.role === 'assistant'
               ? {
-                  ...message,
-                  annotations,
-                }
+                ...message,
+                annotations,
+              }
               : message,
           ),
         )
@@ -254,6 +254,7 @@ export class ResponseGenerator {
           const base: ToolCallRequest = {
             id: toolCall.id ?? uuidv4(),
             name: toolCall.function.name,
+            thought_signature: toolCall.thought_signature, // 保留 Gemini 的 thought_signature
           }
           return toolCall.function.arguments
             ? { ...base, arguments: toolCall.function.arguments }
@@ -266,10 +267,10 @@ export class ResponseGenerator {
         messages.map((message) =>
           message.id === responseMessageId && message.role === 'assistant'
             ? {
-                ...message,
-                toolCallRequests:
-                  toolCallRequests.length > 0 ? toolCallRequests : undefined,
-              }
+              ...message,
+              toolCallRequests:
+                toolCallRequests.length > 0 ? toolCallRequests : undefined,
+            }
             : message,
         ),
       )
@@ -295,20 +296,20 @@ export class ResponseGenerator {
     try {
       const signal = shouldUseFirstTokenTimeout
         ? (() => {
-            streamAbortController = new AbortController()
-            if (this.abortSignal) {
-              if (this.abortSignal.aborted) {
-                streamAbortController.abort()
-              } else {
-                const onAbort = () => streamAbortController?.abort()
-                this.abortSignal.addEventListener('abort', onAbort, {
-                  once: true,
-                })
-                abortListener = onAbort
-              }
+          streamAbortController = new AbortController()
+          if (this.abortSignal) {
+            if (this.abortSignal.aborted) {
+              streamAbortController.abort()
+            } else {
+              const onAbort = () => streamAbortController?.abort()
+              this.abortSignal.addEventListener('abort', onAbort, {
+                once: true,
+              })
+              abortListener = onAbort
             }
-            return streamAbortController.signal
-          })()
+          }
+          return streamAbortController.signal
+        })()
         : this.abortSignal
       responseIterable = await this.providerClient.streamResponse(
         this.model,
@@ -422,6 +423,7 @@ export class ResponseGenerator {
           id: toolCall.id ?? uuidv4(),
           name: toolCall.function.name,
           arguments: toolCall.function.arguments,
+          thought_signature: toolCall.thought_signature, // 保留 Gemini 的 thought_signature
         }
       })
       .filter((toolCall) => toolCall !== null)
@@ -430,10 +432,10 @@ export class ResponseGenerator {
       messages.map((message) =>
         message.id === responseMessageId && message.role === 'assistant'
           ? {
-              ...message,
-              toolCallRequests:
-                toolCallRequests.length > 0 ? toolCallRequests : undefined,
-            }
+            ...message,
+            toolCallRequests:
+              toolCallRequests.length > 0 ? toolCallRequests : undefined,
+          }
           : message,
       ),
     )
@@ -465,19 +467,19 @@ export class ResponseGenerator {
           messages.map((message) =>
             message.id === responseMessageId && message.role === 'assistant'
               ? {
-                  ...message,
-                  annotations: message.annotations?.map((a) =>
-                    a.type === 'url_citation' && a.url_citation.url === url
-                      ? {
-                          ...a,
-                          url_citation: {
-                            ...a.url_citation,
-                            title: title ?? undefined,
-                          },
-                        }
-                      : a,
-                  ),
-                }
+                ...message,
+                annotations: message.annotations?.map((a) =>
+                  a.type === 'url_citation' && a.url_citation.url === url
+                    ? {
+                      ...a,
+                      url_citation: {
+                        ...a.url_citation,
+                        title: title ?? undefined,
+                      },
+                    }
+                    : a,
+                ),
+              }
               : message,
           ),
         )
@@ -488,20 +490,20 @@ export class ResponseGenerator {
       messages.map((message) =>
         message.id === responseMessageId && message.role === 'assistant'
           ? {
-              ...message,
-              content: message.content + content,
-              reasoning: reasoning
-                ? (message.reasoning ?? '') + reasoning
-                : message.reasoning,
-              annotations: this.mergeAnnotations(
-                message.annotations,
-                annotations,
-              ),
-              metadata: {
-                ...message.metadata,
-                usage: chunk.usage ?? message.metadata?.usage,
-              },
-            }
+            ...message,
+            content: message.content + content,
+            reasoning: reasoning
+              ? (message.reasoning ?? '') + reasoning
+              : message.reasoning,
+            annotations: this.mergeAnnotations(
+              message.annotations,
+              annotations,
+            ),
+            metadata: {
+              ...message.metadata,
+              usage: chunk.usage ?? message.metadata?.usage,
+            },
+          }
           : message,
       ),
     )
@@ -540,6 +542,9 @@ export class ResponseGenerator {
         index,
         id: merged[index].id ?? toolCall.id,
         type: merged[index].type ?? toolCall.type,
+        // thought_signature 只取第一个有效值（不合并）
+        thought_signature:
+          merged[index].thought_signature ?? toolCall.thought_signature,
       }
 
       if (merged[index].function || toolCall.function) {

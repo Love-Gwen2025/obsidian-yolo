@@ -74,6 +74,7 @@ export type ToolCall = {
     arguments?: string
     name: string
   }
+  thought_signature?: string // Gemini 2.5/3 专用
 }
 
 export type ToolCallDelta = {
@@ -84,4 +85,5 @@ export type ToolCallDelta = {
     arguments?: string
     name?: string
   }
+  thought_signature?: string // Gemini 2.5/3 专用
 }

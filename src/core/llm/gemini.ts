@@ -135,11 +135,11 @@ export class GeminiProvider extends BaseLLMProvider<
         contents,
         ...(shouldIncludeConfig
           ? {
-              config: {
-                ...config,
-                ...(tools ? { tools } : {}),
-              },
-            }
+            config: {
+              ...config,
+              ...(tools ? { tools } : {}),
+            },
+          }
           : {}),
         ...(systemInstruction ? { systemInstruction } : {}),
       }
@@ -226,11 +226,11 @@ export class GeminiProvider extends BaseLLMProvider<
         contents,
         ...(shouldIncludeConfig
           ? {
-              config: {
-                ...config,
-                ...(tools ? { tools } : {}),
-              },
-            }
+            config: {
+              ...config,
+              ...(tools ? { tools } : {}),
+            },
+          }
           : {}),
         ...(systemInstruction ? { systemInstruction } : {}),
       }
@@ -314,25 +314,25 @@ export class GeminiProvider extends BaseLLMProvider<
       case 'user': {
         const contentParts: GeminiPart[] = Array.isArray(message.content)
           ? message.content.flatMap((part) => {
-              if (part.type === 'text') {
-                return [{ text: part.text }]
-              }
-              if (part.type === 'image_url') {
-                const { mimeType, base64Data } = parseImageDataUrl(
-                  part.image_url.url,
-                )
-                GeminiProvider.validateImageType(mimeType)
-                return [
-                  {
-                    inlineData: {
-                      data: base64Data,
-                      mimeType,
-                    },
-                  } as GeminiPart,
-                ]
-              }
-              return []
-            })
+            if (part.type === 'text') {
+              return [{ text: part.text }]
+            }
+            if (part.type === 'image_url') {
+              const { mimeType, base64Data } = parseImageDataUrl(
+                part.image_url.url,
+              )
+              GeminiProvider.validateImageType(mimeType)
+              return [
+                {
+                  inlineData: {
+                    data: base64Data,
+                    mimeType,
+                  },
+                } as GeminiPart,
+              ]
+            }
+            return []
+          })
           : [{ text: message.content } as GeminiPart]
 
         return {
@@ -351,12 +351,18 @@ export class GeminiProvider extends BaseLLMProvider<
             const args = GeminiProvider.safeParseJsonObject(
               toolCall.arguments ?? '{}',
             )
-            contentParts.push({
+            // 构建 functionCall part，如果存在 thought_signature 则附加
+            const functionCallPart: GeminiPart & { thoughtSignature?: string } = {
               functionCall: {
                 name: toolCall.name,
                 args,
               },
-            })
+            }
+            // 如果存在 thought_signature，附加到 part 中（Gemini 2.5/3 需要）
+            if (toolCall.thought_signature) {
+              functionCallPart.thoughtSignature = toolCall.thought_signature
+            }
+            contentParts.push(functionCallPart as GeminiPart)
           }
         }
 
@@ -400,8 +406,14 @@ export class GeminiProvider extends BaseLLMProvider<
     const reasoningText =
       reasoningPieces.length > 0 ? reasoningPieces.join('') : undefined
 
-    const toolCallsRaw = response.functionCalls
-      ?.map((call) => GeminiProvider.mapFunctionCall(call))
+    // 直接从 parts 提取 functionCall 以保留 thoughtSignature（Gemini 2.5/3 需要）
+    // 注意：response.functionCalls 便捷属性会丢失 Part 级别的 thoughtSignature
+    const toolCallsRaw = parts
+      .filter(
+        (part): part is GeminiPart & { functionCall: GeminiFunctionCall } =>
+          part?.functionCall !== undefined && part?.functionCall?.name !== undefined,
+      )
+      .map((part) => GeminiProvider.mapFunctionCallFromPart(part))
       .filter((call): call is ToolCall => call !== null)
     const toolCalls =
       toolCallsRaw && toolCallsRaw.length > 0 ? toolCallsRaw : undefined
@@ -424,10 +436,10 @@ export class GeminiProvider extends BaseLLMProvider<
       object: 'chat.completion',
       usage: response.usageMetadata
         ? {
-            prompt_tokens: response.usageMetadata.promptTokenCount ?? 0,
-            completion_tokens: response.usageMetadata.candidatesTokenCount ?? 0,
-            total_tokens: response.usageMetadata.totalTokenCount ?? 0,
-          }
+          prompt_tokens: response.usageMetadata.promptTokenCount ?? 0,
+          completion_tokens: response.usageMetadata.candidatesTokenCount ?? 0,
+          total_tokens: response.usageMetadata.totalTokenCount ?? 0,
+        }
         : undefined,
     }
   }
@@ -468,11 +480,41 @@ export class GeminiProvider extends BaseLLMProvider<
     }
   }
 
-  private static mapFunctionCallDelta(
-    call: GeminiFunctionCall | undefined,
+  /**
+   * 从 Part 对象中提取 functionCall 和 thoughtSignature（Gemini 2.5/3 需要）
+   * thoughtSignature 是 Part 级别的属性，与 functionCall 平级
+   */
+  private static mapFunctionCallFromPart(
+    part: GeminiPart & { functionCall: GeminiFunctionCall },
+  ): ToolCall | null {
+    const call = part.functionCall
+    if (!call?.name) {
+      return null
+    }
+    const args = call.args && typeof call.args === 'object' ? call.args : {}
+    // 从 Part 对象中提取 thoughtSignature（与 functionCall 平级）
+    const thoughtSignature = (part as unknown as Record<string, unknown>)
+      .thoughtSignature as string | undefined
+
+    return {
+      id: call.id ?? uuidv4(),
+      type: 'function' as const,
+      function: {
+        name: call.name,
+        arguments: JSON.stringify(args),
+      },
+      thought_signature: thoughtSignature,
+    }
+  }
+
+  /**
+   * 从 Part 对象中提取 functionCall delta（流式响应用）
+   */
+  private static mapFunctionCallDeltaFromPart(
+    part: GeminiPart & { functionCall: GeminiFunctionCall },
     index: number,
   ): ToolCallDelta | null {
-    const base = this.mapFunctionCall(call)
+    const base = this.mapFunctionCallFromPart(part)
     if (!base) {
       return null
     }
@@ -481,6 +523,7 @@ export class GeminiProvider extends BaseLLMProvider<
       id: base.id,
       type: base.type,
       function: base.function,
+      thought_signature: base.thought_signature,
     }
   }
 
@@ -546,10 +589,18 @@ export class GeminiProvider extends BaseLLMProvider<
         }
       }
     }
-    const toolCallDeltaRaw =
-      chunk.functionCalls
-        ?.map((call, index) => GeminiProvider.mapFunctionCallDelta(call, index))
-        .filter((call): call is ToolCallDelta => call !== null) ?? []
+    // 直接从 parts 提取 functionCall 以保留 thoughtSignature（Gemini 2.5/3 需要）
+    const toolCallDeltaRaw = parts
+      .map((part, index) => {
+        if (part?.functionCall?.name) {
+          return GeminiProvider.mapFunctionCallDeltaFromPart(
+            part as GeminiPart & { functionCall: GeminiFunctionCall },
+            index,
+          )
+        }
+        return null
+      })
+      .filter((call): call is ToolCallDelta => call !== null)
     const toolCallDeltas =
       toolCallDeltaRaw.length > 0 ? toolCallDeltaRaw : undefined
 
@@ -570,10 +621,10 @@ export class GeminiProvider extends BaseLLMProvider<
       object: 'chat.completion.chunk',
       usage: chunk.usageMetadata
         ? {
-            prompt_tokens: chunk.usageMetadata.promptTokenCount ?? 0,
-            completion_tokens: chunk.usageMetadata.candidatesTokenCount ?? 0,
-            total_tokens: chunk.usageMetadata.totalTokenCount ?? 0,
-          }
+          prompt_tokens: chunk.usageMetadata.promptTokenCount ?? 0,
+          completion_tokens: chunk.usageMetadata.candidatesTokenCount ?? 0,
+          total_tokens: chunk.usageMetadata.totalTokenCount ?? 0,
+        }
         : undefined,
     }
   }
@@ -607,9 +658,9 @@ export class GeminiProvider extends BaseLLMProvider<
       // Support both shapes
       const values =
         ('embedding' in res &&
-        res.embedding &&
-        typeof res.embedding === 'object' &&
-        Array.isArray((res.embedding as { values?: number[] }).values)
+          res.embedding &&
+          typeof res.embedding === 'object' &&
+          Array.isArray((res.embedding as { values?: number[] }).values)
           ? (res.embedding as { values?: number[] }).values
           : res.embeddings?.[0]?.values) ?? null
       if (!values) {
